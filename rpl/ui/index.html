@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RPL Lab</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell brand-row">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span>
+        <div><h1>RPL Lab</h1><p>Mô phỏng định tuyến IPv6 cho mạng LLN</p></div>
+      </div>
+      <div class="clock"><span class="clock-dot"></span><span id="clock-mode">Tạm dừng</span><strong id="clock">0,000 s</strong></div>
+    </div>
+  </header>
+  <main class="shell">
+    <div id="error" class="error" role="alert" hidden></div>
+    <section class="controlbar" aria-label="Điều khiển mô phỏng">
+      <form id="scenario-form" class="scenario-form">
+        <label>Topology
+          <select id="scenario">
+            <option value="diamond">Diamond · hai parent</option>
+            <option value="line">Line · chia cắt mạng</option>
+            <option value="mesh">Mesh · link mất gói</option>
+          </select>
+        </label>
+        <label>Mode
+          <select id="mode">
+            <option value="2">MOP 2 · Storing</option>
+            <option value="0">MOP 0 · Upward</option>
+          </select>
+        </label>
+        <label>Seed<input id="seed" type="number" min="0" max="4294967295" value="6550" required></label>
+        <button type="submit" title="Tạo lại topology và đưa đồng hồ về 0">Đặt lại</button>
+      </form>
+      <div class="actions">
+        <button id="play" class="primary" type="button" aria-pressed="false">Chạy</button>
+        <button id="step" type="button">Bước</button>
+        <button id="advance" type="button">+1 s</button>
+      </div>
+    </section>
+
+    <div class="workspace">
+      <section class="panel topology-panel" aria-labelledby="topology-heading">
+        <div class="panel-heading">
+          <div><h2 id="topology-heading">Topology</h2><p id="topology-note">Chọn node hoặc link để xem trạng thái.</p></div>
+          <div class="topology-actions">
+            <button id="refresh" type="button" title="Root tăng DTSN để yêu cầu cập nhật DAO">Refresh DAO</button>
+            <button id="repair" type="button" title="Root tăng DODAG Version Number">Global repair</button>
+          </div>
+        </div>
+        <div id="graph">
+          <canvas id="links" aria-hidden="true"></canvas>
+          <div id="graph-nodes" aria-label="Các node trong topology"></div>
+        </div>
+        <div class="legend">
+          <span><i class="swatch parent"></i> Preferred parent</span>
+          <span><i class="swatch"></i> Link dự phòng</span>
+          <span><i class="swatch broken"></i> Link down</span>
+          <span><i class="swatch probe"></i> Đường probe</span>
+        </div>
+      </section>
+
+      <aside class="panel inspector" aria-labelledby="inspector-heading">
+        <div class="panel-heading"><h2 id="inspector-heading">Kiểm tra</h2></div>
+        <div class="tabs">
+          <button id="node-tab" type="button" aria-pressed="true">Node</button>
+          <button id="link-tab" type="button" aria-pressed="false">Link</button>
+        </div>
+        <div id="inspect-body"></div>
+        <div class="probe-panel">
+          <h3>Kiểm tra đường đi</h3>
+          <form id="probe-form">
+            <label>Nguồn<select id="probe-source" aria-label="Nguồn probe"></select></label>
+            <label>Đích<select id="probe-target" aria-label="Đích probe"></select></label>
+            <button class="primary" type="submit">Gửi probe</button>
+          </form>
+          <div id="probe-result" aria-live="polite"></div>
+        </div>
+      </aside>
+    </div>
+
+    <section class="metrics" id="metrics" aria-label="Counters của mô phỏng"></section>
+
+    <section class="panel timeline" aria-labelledby="timeline-heading">
+      <div class="panel-heading">
+        <div><h2 id="timeline-heading">Nhật ký giao thức</h2><p>Chọn một bản tin để xem các byte ICMPv6.</p></div>
+        <label class="filter">Lọc
+          <select id="event-filter">
+            <option value="all">Mọi sự kiện</option>
+            <option value="changes">Thay đổi route và link</option>
+            <option value="DIS">DIS</option><option value="DIO">DIO</option>
+            <option value="DAO">DAO</option><option value="DAO-ACK">DAO-ACK</option>
+            <option value="faults">Mất gói và retry</option>
+          </select>
+        </label>
+      </div>
+      <div class="timeline-body">
+        <div id="events" aria-label="Các sự kiện gần nhất"></div>
+        <div id="packet" class="packet" aria-label="Chi tiết sự kiện"></div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
