@@ -1,11 +1,17 @@
-#include "lab/linux_io.hpp"
+#include "lab/signal_fd.hpp"
 #include "lab/rtcm.hpp"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
+#include <mutex>
+#include <poll.h>
 #include <sys/socket.h>
 #include <thread>
 
@@ -42,8 +48,8 @@ std::vector<Parser::Frame> load_frames(const char* path) {
     return frames;
 }
 
-bool send_frame(int socket, std::span<const std::uint8_t> frame) {
-    while (!frame.empty()) {
+bool send_frame(std::stop_token stop, int socket, std::span<const std::uint8_t> frame) {
+    while (!frame.empty() && !stop.stop_requested()) {
         const auto sent = send(socket, frame.data(), frame.size(), MSG_NOSIGNAL);
         if (sent < 0 && errno == EINTR) {
             continue;
@@ -53,20 +59,80 @@ bool send_frame(int socket, std::span<const std::uint8_t> frame) {
         }
         frame = frame.subspan(static_cast<std::size_t>(sent));
     }
-    return true;
+    return frame.empty();
 }
 
-void replay(int socket, const std::vector<Parser::Frame>& frames,
+void replay(std::stop_token stop, int socket, const std::vector<Parser::Frame>& frames,
             std::chrono::milliseconds interval) {
-    while (true) {
+    std::mutex mutex;
+    std::condition_variable_any pacing;
+    std::unique_lock lock(mutex);
+    while (!stop.stop_requested()) {
         for (const auto& frame : frames) {
-            if (!send_frame(socket, frame)) {
+            if (!send_frame(stop, socket, frame)) {
                 return;
             }
-            std::this_thread::sleep_for(interval);
+            pacing.wait_for(lock, stop, interval, [] { return false; });
         }
     }
 }
+
+struct ReplayJob {
+    std::atomic_bool done{false};
+    std::jthread worker;
+
+    ReplayJob(lab::Fd client, const std::vector<Parser::Frame>& frames,
+              std::chrono::milliseconds interval)
+        : worker([this, connection = std::move(client), &frames, interval](std::stop_token stop) mutable {
+              try {
+                  // Close on exit, before notifying the acceptor the slot is reusable.
+                  const lab::Fd socket{std::move(connection)};
+                  replay(stop, socket.get(), frames, interval);
+              } catch (const std::exception& error) {
+                  std::cerr << "rtcm_worker_error: " << error.what() << '\n';
+              }
+              done.store(true, std::memory_order_release);
+          }) {}
+};
+
+class ReplayServer {
+public:
+    ReplayServer(const std::vector<Parser::Frame>& frames, std::chrono::milliseconds interval)
+        : frames_(frames), interval_(interval) {}
+
+    ~ReplayServer() {
+        for (auto& job : jobs_) {
+            if (job) {
+                job->worker.request_stop();
+            }
+        }
+    }
+
+    void accept_one(int listener) {
+        const int fd = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
+        if (fd < 0 && (errno == EINTR || errno == EAGAIN || errno == ECONNABORTED)) {
+            return;
+        }
+        lab::Fd client{fd, "accept"};
+        const auto slot = std::ranges::find_if(jobs_, [](const auto& entry) {
+            return !entry || entry->done.load(std::memory_order_acquire);
+        });
+        if (slot == jobs_.end()) {
+            std::cerr << "rtcm_client_rejected reason=capacity\n";
+            return;
+        }
+        constexpr timeval timeout{2, 0};
+        if (setsockopt(client.get(), SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) < 0) {
+            lab::throw_errno("setsockopt SO_SNDTIMEO");
+        }
+        *slot = std::make_unique<ReplayJob>(std::move(client), frames_, interval_);
+    }
+
+private:
+    const std::vector<Parser::Frame>& frames_;
+    std::chrono::milliseconds interval_;
+    std::array<std::unique_ptr<ReplayJob>, 8> jobs_{};
+};
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -77,8 +143,10 @@ int main(int argc, char** argv) try {
     const auto endpoint = lab::endpoint(argv[1]);
     const auto interval = std::chrono::milliseconds{
         lab::positive_number(argv[3], 60000, "interval-ms")};
+    const auto signals = lab::signal_source({SIGINT, SIGTERM});
     const auto frames = load_frames(argv[2]);
-    const lab::Fd listener{socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0), "TCP socket"};
+    const lab::Fd listener{socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0),
+                           "TCP socket"};
     constexpr int reuse = 1;
     if (setsockopt(listener.get(), SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0) {
         lab::throw_errno("setsockopt SO_REUSEADDR");
@@ -90,18 +158,26 @@ int main(int argc, char** argv) try {
         lab::throw_errno("listen TCP");
     }
     std::cerr << "rtcm_server_ready endpoint=" << argv[1] << '\n';
-    while (true) {
-        const int fd = accept4(listener.get(), nullptr, nullptr, SOCK_CLOEXEC);
-        if (fd < 0 && errno == EINTR) {
-            continue;
+    ReplayServer server(frames, interval);
+    pollfd fds[]{{signals.get(), POLLIN, 0}, {listener.get(), POLLIN, 0}};
+    for (;;) {
+        if (poll(fds, 2, -1) < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            lab::throw_errno("poll RTCM server");
         }
-        const lab::Fd client{fd, "accept"};
-        constexpr timeval timeout{2, 0};
-        if (setsockopt(client.get(), SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) < 0) {
-            lab::throw_errno("setsockopt SO_SNDTIMEO");
+        if ((fds[0].revents & POLLIN) != 0 && lab::next_signal(signals.get())) {
+            break;
         }
-        replay(client.get(), frames, interval);
+        if ((fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+            throw std::runtime_error("RTCM listener became unavailable");
+        }
+        if ((fds[1].revents & POLLIN) != 0) {
+            server.accept_one(listener.get());
+        }
     }
+    return 0;
 } catch (const std::exception& error) {
     std::cerr << "rtcm_server: " << error.what() << '\n';
     return 1;

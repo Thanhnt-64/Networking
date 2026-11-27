@@ -64,11 +64,77 @@ teardown() {
         done < <(ip netns pids "$prefix-$role" 2>/dev/null || true)
         ip netns del "$prefix-$role" 2>/dev/null || true
     done
-    rm -f -- "$state"/owner "$state"/mode "$state"/vlan "$state"/*.pid
+    rm -f -- "$state"/owner "$state"/mode "$state"/vlan "$state"/profile "$state"/*.pid
+}
+
+write_gnb_config() {
+    local candidate
+    candidate=$(mktemp "$state/gnb.conf.XXXXXX")
+    cat > "$candidate" <<CONFIG
+listen 192.0.2.2:2152
+session tun-rover 198.51.100.2:2152 1001 $1 10.23.0.2 gnb
+session tun-rover2 198.51.100.2:2152 2001 2002 10.23.0.3 gnb
+CONFIG
+    mv -fT -- "$candidate" "$state/gnb.conf"
+}
+
+start_tunnels() {
+    if [[ $profile == dual ]]; then
+        write_gnb_config 1002
+        cat > "$state/upf.conf" <<'CONFIG'
+listen 198.51.100.2:2152
+session tun-upf 192.0.2.2:2152 1002 1001 10.23.0.2 upf
+session tun-upf2 192.0.2.2:2152 2002 2001 10.23.0.3 upf
+CONFIG
+        start access gnb "$build/gtp_tunnel" --config "$state/gnb.conf"
+        start upf upf "$build/gtp_tunnel" --config "$state/upf.conf"
+    else
+        start_gnb 1002
+        start upf upf "$build/gtp_tunnel" tun-upf 198.51.100.2:2152 192.0.2.2:2152 1002 1001
+    fi
 }
 
 start_gnb() {
     start access gnb "$build/gtp_tunnel" tun-rover 192.0.2.2:2152 198.51.100.2:2152 1001 "$1"
+}
+
+set_gnb_rx_teid() {
+    if [[ $profile == single ]]; then
+        stop access gnb
+        start_gnb "$1"
+        return
+    fi
+    local pid baseline
+    read -r pid < "$state/gnb.pid"
+    ip netns identify "$pid" | grep -Fxq "$prefix-access" || return 1
+    baseline=$(grep -c '^gtp_tunnel_reloaded ' "$state/gnb.log" || true)
+    write_gnb_config "$1"
+    kill -HUP "$pid"
+    for _ in {1..40}; do
+        if [[ $(grep -c '^gtp_tunnel_reloaded ' "$state/gnb.log" || true) -gt $baseline ]]; then
+            return
+        fi
+        sleep 0.05
+    done
+    echo "gNB did not acknowledge config reload. Check $state/gnb.log" >&2
+    return 1
+}
+
+create_tun() {
+    ns "$1" ip tuntap add dev "$2" mode tun
+    link "$1" set "$2" mtu 1464 up
+}
+
+setup_dual_rover() {
+    # The source selects its session when the probe binds to the second UE IP.
+    ns access sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
+    create_tun access tun-rover2
+    create_tun upf tun-upf2
+    address access add 10.23.0.3/32 dev tun-rover2
+    route access add 10.24.0.0/24 dev tun-rover2 table 10200
+    ip -n "$prefix-access" rule add priority 10200 from 10.23.0.3/32 lookup 10200
+    route upf add 10.23.0.3/32 dev tun-upf2
+    route server add 10.23.0.3/32 via 10.24.0.1
 }
 
 start_switch() {
@@ -91,8 +157,9 @@ configure_vlan() {
 }
 
 setup() {
-    local mode=$1 role binary
+    local mode=$1 profile=$2 role binary
     [[ $mode == linux || $mode == cpp ]] || { echo "Mode must be linux or cpp" >&2; return 2; }
+    [[ $profile == single || $profile == dual ]] || { echo "Profile must be single or dual" >&2; return 2; }
     [[ $EUID == 0 ]] || { echo "Run setup with sudo on an Ubuntu host with network namespace support" >&2; return 1; }
     [[ -c /dev/net/tun ]] || { echo "Missing /dev/net/tun" >&2; return 1; }
     for binary in gtp_tunnel rtcm_server rover_client; do
@@ -152,17 +219,17 @@ setup() {
         ns router sysctl -qw net.ipv4.ip_forward=1
     fi
 
-    ns access ip tuntap add dev tun-rover mode tun
-    ns upf ip tuntap add dev tun-upf mode tun
-    link access set tun-rover mtu 1464 up
-    link upf set tun-upf mtu 1464 up
+    create_tun access tun-rover
+    create_tun upf tun-upf
     address access add 10.23.0.2/32 dev tun-rover
     route access add 10.24.0.0/24 dev tun-rover src 10.23.0.2
     route upf add 10.23.0.2/32 dev tun-upf
+    if [[ $profile == dual ]]; then
+        setup_dual_rover
+    fi
     : > "$state/gnb.log"
     : > "$state/upf.log"
-    start_gnb 1002
-    start upf upf "$build/gtp_tunnel" tun-upf 198.51.100.2:2152 192.0.2.2:2152 1002 1001
+    start_tunnels
 
     if [[ -z ${LAB_RTCM_FILE:-} ]]; then
         python3 "$root/scripts/fixture.py" "$state/demo.rtcm3"
@@ -171,20 +238,21 @@ setup() {
     start server health python3 "$root/scripts/health.py"
     echo 100 > "$state/vlan"
     echo "$mode" > "$state/mode"
+    echo "$profile" > "$state/profile"
     trap - ERR
-    echo "$prefix is up ($mode). Logs: $state"
+    echo "$prefix is up ($mode/$profile). Logs: $state"
 }
 
 usage() {
-    echo "Usage: $0 up [linux|cpp] | down | exec {access|switch|router|upf|server} COMMAND... | fault {clear|teid|vlan}" >&2
+    echo "Usage: $0 up [linux|cpp] [single|dual] | down | exec {access|switch|router|upf|server} COMMAND... | fault {clear|teid|vlan}" >&2
     exit 2
 }
 
 [[ $# -ge 1 ]] || usage
 case "$1" in
     up)
-        [[ $# -le 2 ]] || usage
-        setup "${2:-linux}"
+        [[ $# -le 3 ]] || usage
+        setup "${2:-linux}" "${3:-single}"
         ;;
     down)
         [[ $# == 1 ]] || usage
@@ -201,16 +269,13 @@ case "$1" in
         [[ $# == 2 && -f $state/mode && -f $state/owner ]] || usage
         [[ $(cat "$state/owner") == "$prefix" ]] || usage
         mode=$(cat "$state/mode")
+        profile=$(cat "$state/profile" 2>/dev/null || echo single)
         case "$2" in
-            teid)
-                stop access gnb
-                start_gnb 1999
-                ;;
+            teid) set_gnb_rx_teid 1999 ;;
             vlan) configure_vlan 200 ;;
             clear)
                 configure_vlan 100
-                stop access gnb
-                start_gnb 1002
+                set_gnb_rx_teid 1002
                 ;;
             *) usage ;;
         esac

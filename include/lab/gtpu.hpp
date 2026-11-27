@@ -20,6 +20,8 @@ enum class DecodeError {
     unsupported,
     unknown_teid,
     bad_ipv4,
+    unexpected_peer,
+    unexpected_ue,
 };
 
 inline bool valid_ipv4(std::span<const std::uint8_t> packet) {
@@ -32,10 +34,11 @@ inline bool valid_ipv4(std::span<const std::uint8_t> packet) {
            total_length == packet.size();
 }
 
-inline std::vector<std::uint8_t> encode(std::uint32_t teid,
-                                        std::span<const std::uint8_t> packet) {
-    if (teid == 0 || packet.size() > max_udp_payload - header_size || !valid_ipv4(packet)) {
-        return {};
+inline std::size_t encode_into(std::uint32_t teid, std::span<const std::uint8_t> packet,
+                               std::span<std::uint8_t> output) {
+    if (teid == 0 || packet.size() > max_udp_payload - header_size ||
+        output.size() < header_size + packet.size() || !valid_ipv4(packet)) {
+        return 0;
     }
 
     const auto length = static_cast<std::uint16_t>(packet.size());
@@ -45,19 +48,29 @@ inline std::vector<std::uint8_t> encode(std::uint32_t teid,
         static_cast<std::uint8_t>(teid >> 24), static_cast<std::uint8_t>(teid >> 16),
         static_cast<std::uint8_t>(teid >> 8), static_cast<std::uint8_t>(teid),
     };
+    std::copy(header.begin(), header.end(), output.begin());
+    std::copy(packet.begin(), packet.end(), output.begin() + header_size);
+    return header_size + packet.size();
+}
+
+inline std::vector<std::uint8_t> encode(std::uint32_t teid,
+                                        std::span<const std::uint8_t> packet) {
+    if (packet.size() > max_udp_payload - header_size) {
+        return {};
+    }
     std::vector<std::uint8_t> datagram(header_size + packet.size());
-    std::copy(header.begin(), header.end(), datagram.begin());
-    std::copy(packet.begin(), packet.end(), datagram.begin() + header_size);
+    datagram.resize(encode_into(teid, packet, datagram));
     return datagram;
 }
 
 struct Decoded {
     DecodeError error;
     std::span<const std::uint8_t> packet;
+    std::uint32_t teid = 0;
 };
 
 // A successful packet view borrows the input datagram.
-inline Decoded decode(std::span<const std::uint8_t> datagram, std::uint32_t expected_teid) {
+inline Decoded parse(std::span<const std::uint8_t> datagram) {
     if (datagram.size() < header_size || datagram.size() > max_udp_payload) {
         return {DecodeError::malformed, {}};
     }
@@ -71,14 +84,22 @@ inline Decoded decode(std::span<const std::uint8_t> datagram, std::uint32_t expe
     const std::uint32_t teid = (std::uint32_t{datagram[4]} << 24) |
                                (std::uint32_t{datagram[5]} << 16) |
                                (std::uint32_t{datagram[6]} << 8) | datagram[7];
-    if (teid == 0 || teid != expected_teid) {
+    if (teid == 0) {
         return {DecodeError::unknown_teid, {}};
     }
     auto packet = datagram.subspan(header_size);
     if (!valid_ipv4(packet)) {
         return {DecodeError::bad_ipv4, {}};
     }
-    return {DecodeError::none, packet};
+    return {DecodeError::none, packet, teid};
+}
+
+inline Decoded decode(std::span<const std::uint8_t> datagram, std::uint32_t expected_teid) {
+    const auto decoded = parse(datagram);
+    if (decoded.error == DecodeError::none && decoded.teid != expected_teid) {
+        return {DecodeError::unknown_teid, {}};
+    }
+    return decoded;
 }
 
 }  // namespace lab::gtpu

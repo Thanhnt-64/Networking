@@ -1,4 +1,4 @@
-# Lab v1 specification
+# Lab specification
 
 ## Purpose
 
@@ -12,11 +12,14 @@ separate HTTP probe gives a quick connectivity check from the same rover.
 |---|---|---|
 | F1 | Linux builds C++20 tunnel, switch, router and RTCM programs with CMake. | Clean build and passing CTest. |
 | F2 | Support a Linux reference transport and a C++ transport on the same topology. | Repeat the same probes in both modes. |
-| F3 | Carry bidirectional IPv4 through N3 using one static GTP-U session. | Ping server from access. Observe uplink TEID 1001 and downlink TEID 1002 on UDP port 2152. |
+| F3 | Carry bidirectional IPv4 through N3 using statically provisioned GTP-U sessions. | Ping server from access. Observe uplink TEID 1001 and downlink TEID 1002 on UDP port 2152. |
 | F4 | Carry a tagged VLAN 100 link and route the outer IPv4 traffic. | Capture VLAN 100 at the router trunk. Compare outer TTL on either side of the router. |
 | F5 | Reach HTTP and RTCM services behind UPF. | HTTP 200 with JSON status and three complete RTCM frames with valid CRC. |
 | F6 | Isolate an N3 tunnel failure from underlay reachability. | Configure a downlink TEID mismatch. Direct N3 ping still works, HTTP probe times out and gNB logs `unknown_teid`. |
 | F7 | Reproduce VLAN isolation. | Move switch access port to VLAN 200. Direct N3 ping and HTTP probe fail. Restore VLAN and verify recovery. |
+| F8 | Demultiplex two UE sessions over one UDP socket at each endpoint. | HTTP succeeds from both UE addresses. RX TEID, outer peer endpoint and inner UE address match the receiving session. |
+| F9 | Reload session policy atomically within each process. | Change one downlink TEID in dual mode without changing gNB PID. Rover 1 times out, rover 2 still gets HTTP 200, and restoring the config recovers rover 1. Invalid configuration leaves the previous policy active. |
+| F10 | Replay RTCM to multiple clients with bounded resource use. | Concurrent clients get independent replay. Limit active workers to eight. Stop closes all connections and joins workers. |
 
 ## Protocol contract
 
@@ -42,7 +45,7 @@ separate HTTP probe gives a quick connectivity check from the same rover.
   object `{"status":"ok"}`.
 
 The radio side is represented by TUN and the lab provisions TEIDs manually.
-The scope covers one rover, one session, G-PDU forwarding and RTCM transport.
+The lab provides one- and two-rover profiles, G-PDU forwarding and RTCM transport. The configurable endpoint supports 1–64 sessions per process with preconfigured TUN devices.
 A full 5G deployment adds radio protocols, control plane and other header
 extensions such as the PDU Session Container carrying QoS information.
 Interoperability with a production gNB or UPF is outside the acceptance scope. The lab reports RTCM framing and integrity, while a positioning

@@ -233,7 +233,8 @@ Router::Router(std::vector<RouterPort> ports, std::vector<Route> static_routes)
             !is_unicast_mac(port.mac) || is_special_ip(port.ip) || is_directed_broadcast(port.ip, port)) {
             throw std::invalid_argument("invalid router port configuration");
         }
-        routes_.push_back({port.ip & mask(port.prefix), port.prefix, index, std::nullopt});
+        const auto network = port.ip & mask(port.prefix);
+        routes_.insert(network, port.prefix, {network, port.prefix, index, std::nullopt});
     }
     for (auto route : static_routes) {
         if (route.prefix > 32 || route.port >= ports_.size()) {
@@ -248,19 +249,12 @@ Router::Router(std::vector<RouterPort> ports, std::vector<Route> static_routes)
             }
         }
         route.network &= mask(route.prefix);
-        routes_.push_back(route);
+        routes_.insert(route.network, route.prefix, route);
     }
 }
 
 const Route* Router::route_to(std::uint32_t address) const {
-    const Route* selected = nullptr;
-    for (const auto& route : routes_) {
-        if ((address & mask(route.prefix)) == route.network &&
-            (!selected || route.prefix > selected->prefix)) {
-            selected = &route;
-        }
-    }
-    return selected;
+    return routes_.lookup(address);
 }
 
 std::vector<Transmission> Router::ingest(std::size_t ingress, Frame frame, Clock::time_point now) {

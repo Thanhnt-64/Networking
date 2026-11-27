@@ -9,6 +9,7 @@
 #include <string_view>
 #include <system_error>
 #include <unistd.h>
+#include <utility>
 
 namespace lab {
 
@@ -27,8 +28,12 @@ public:
     Fd(const Fd&) = delete;
     Fd& operator=(const Fd&) = delete;
 
+    Fd(Fd&& other) noexcept : value_(std::exchange(other.value_, -1)) {}
+
     ~Fd() {
-        close(value_);
+        if (value_ >= 0) {
+            close(value_);
+        }
     }
 
     [[nodiscard]] int get() const { return value_; }

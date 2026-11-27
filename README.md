@@ -5,6 +5,11 @@ An offline C++20 lab for tracing RTCM traffic from a rover through a simplified
 network can use a Linux reference switch and router or the project's own C++
 implementations.
 
+The dual profile demonstrates two UE sessions on one N3 socket and a live
+TEID update that interrupts only the selected session. The C++ dataplane
+includes a learning VLAN switch, an IPv4 forwarder with a radix route table,
+an epoll-based GTP-U endpoint, and concurrent RTCM replay.
+
 ## Build
 
 On Ubuntu, install `build-essential`, `cmake`, `iproute2`, `iputils-ping`,
@@ -42,10 +47,22 @@ The default fixture has synthetic RTCM 3 framing and valid CRCs. Set
 `LAB_RTCM_FILE` to an absolute path to replay a local recording instead.
 No real GNSS hardware or internet connection is required at runtime.
 
+## Two-session demo
+
+```sh
+sudo scripts/lab.sh up cpp dual
+sudo scripts/lab.sh exec access curl --noproxy '*' --interface 10.23.0.3 http://10.24.0.2:8080/health
+sudo scripts/lab.sh down
+```
+
+The [operations guide](docs/operations.md) walks through changing the TEID
+of rover 1 while rover 2 continues to reach the same HTTP service.
+
 ## Integration test
 
 The test script creates isolated namespaces, checks each transport mode,
-exercises both faults and cleans up.
+exercises VLAN and TEID faults in the single profile, then checks dual-session
+isolation and live reload.
 
 ```sh
 sudo ./tests/integration.sh build both
@@ -55,5 +72,8 @@ sudo ./tests/integration.sh build both
 
 - [Requirements and protocol specification](docs/spec.md)
 - [Architecture, topology and development guide](docs/design.md)
+- [Component and class diagrams](docs/component-diagrams.md)
+- [Sequence and activity diagrams](docs/flows.md)
+- [Dual-session configuration and operations](docs/operations.md)
 - [C++ switch and router behavior](docs/networking.md)
 - [Test plan and automation](docs/testing.md)

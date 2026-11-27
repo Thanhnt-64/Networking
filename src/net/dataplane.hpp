@@ -1,5 +1,7 @@
 #pragma once
 
+#include "prefix_table.hpp"
+
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -93,7 +95,7 @@ private:
     const Route* route_to(std::uint32_t address) const;
 
     std::vector<RouterPort> ports_;
-    std::vector<Route> routes_;
+    Ipv4PrefixTable<Route> routes_;
     std::map<Key, Neighbor> neighbors_;
     std::map<Key, Pending> pending_;
 };

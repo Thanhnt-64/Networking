@@ -69,7 +69,7 @@ switch. Transmit sets the interface and link-layer protocol explicitly.
   for ARP. It responds to requests for its own address. ARP cache entries are
   per interface and live for 60 seconds. Cache capacity is 1,024 entries.
 - Adds connected prefixes from the interfaces. Selects the longest matching
-  prefix for IPv4 forwarding. In an equal-prefix tie, connected routes precede
+  prefix via `Ipv4PrefixTable<Route>`, a radix trie with at most 32 steps per lookup. In an equal-prefix tie, connected routes precede
   static routes, and earlier routes of the same kind win. Static routes may
   define an on-link next hop.
 - Accepts unicast IPv4 Ethernet frames addressed to the ingress port MAC.

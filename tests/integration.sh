@@ -38,7 +38,7 @@ cleanup() {
     if (( active )); then
         if (( code != 0 )); then
             for log in "$LAB_STATE"/*.log; do
-                [[ -f "$log" ]] && cp -- "$log" "$artifacts/"
+                [[ -f "$log" ]] && cp -- "$log" "$artifacts/$(basename "$LAB_STATE")-$(basename "$log")"
             done
         fi
         if ! "$lab" down; then
@@ -56,7 +56,7 @@ trap cleanup EXIT
 
 request_health() {
     "$lab" exec access curl --noproxy '*' --silent --show-error --fail \
-        --connect-timeout 2 --max-time 3 http://10.24.0.2:8080/health
+        --connect-timeout 2 --max-time 3 "$@" http://10.24.0.2:8080/health
 }
 
 expect_health() {
@@ -138,9 +138,40 @@ run_mode() {
     echo "PASS: $selection topology, RTCM stream, VLAN/TEID failures and recovery"
 }
 
+run_dual() {
+    local selection=$1 gnb_pid
+    export LAB_BUILD="$build"
+    export LAB_PREFIX="it${BASHPID}${selection:0:1}d"
+    export LAB_STATE="$artifacts/$selection-dual"
+    active=1
+    "$lab" up "$selection" dual
+    gnb_pid=$(cat "$LAB_STATE/gnb.pid")
+    expect_health
+    [[ $(request_health --interface 10.23.0.3) == '{"status":"ok"}' ]] ||
+        fail "second session did not reach HTTP"
+
+    "$lab" fault teid
+    expect_no_health TEID
+    [[ $(request_health --interface 10.23.0.3) == '{"status":"ok"}' ]] ||
+        fail "TEID update interrupted the second session"
+    [[ $(cat "$LAB_STATE/gnb.pid") == "$gnb_pid" ]] ||
+        fail "dual profile restarted gNB instead of applying live reload"
+    grep -q '^gtp_tunnel_reloaded generation=2$' "$LAB_STATE/gnb.log" ||
+        fail "gNB did not acknowledge the first generation change"
+
+    "$lab" fault clear
+    expect_health
+    "$lab" down
+    active=0
+    echo "PASS: $selection dual-session isolation, live reload and recovery"
+}
+
 if [[ "$mode" == both ]]; then
     run_mode linux
+    run_dual linux
     run_mode cpp
+    run_dual cpp
 else
     run_mode "$mode"
+    run_dual "$mode"
 fi

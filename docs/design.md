@@ -1,5 +1,8 @@
 # Architecture and development
 
+See the [component and class diagrams](component-diagrams.md), [sequence and
+activity diagrams](flows.md), and [operations guide](operations.md).
+
 ## Topology
 
 ```text
@@ -13,6 +16,8 @@ gtp_tunnel ─ n3 ─ access0 | trunk0 ──────── trunk0          
 
 All five roles run in network namespaces local to one machine. The role
 named `access` hosts both the rover process and its gNB tunnel endpoint.
+The diagram shows the single profile. The dual profile adds one TUN
+at each endpoint and policy routing in access.
 The reference mode uses a VLAN-aware Linux bridge and kernel routing.
 C++ mode starts an AF_PACKET switch and IPv4 router. Linux still handles
 the VLAN subinterface at the router, UDP sockets, TUN and endpoint TCP.
@@ -75,20 +80,25 @@ topology script and update the test assertions alongside the changes.
 
 ```text
 gtp_tunnel TUN LOCAL_IP:PORT PEER_IP:PORT TX_TEID RX_TEID
+gtp_tunnel --config FILE
+gtp_tunnel --check-config FILE
 rtcm_server LISTEN_IP:PORT FILE INTERVAL_MS
 rover_client SERVER_IP:PORT FRAME_COUNT [TIMEOUT_MS]
 ```
 
 Create and configure the TUN interfaces before starting the tunnel processes.
-Each tunnel attaches to its TUN by name and uses a connected UDP socket to
-accept datagrams from its configured peer. The reciprocal requirement is
-`gnb.tx == upf.rx` and `upf.tx == gnb.rx`. Counters are written on process
-shutdown. The first unknown TEID is also logged when it occurs.
+Each endpoint attaches to its TUN devices by name and uses one UDP socket
+on its N3 address. The receive path checks the peer configured for a TEID. The reciprocal requirement is
+`gnb.tx == upf.rx` and `upf.tx == gnb.rx`. Counters are written on SIGUSR1 and on process shutdown. The first unknown TEID is also logged when it occurs.
 
-The RTCM server loads valid frames from the supplied file, serves one
-client at a time and loops the recording at a fixed interval. The rover
+The RTCM server loads valid frames from the supplied file and loops the
+recording at a fixed interval for each of up to eight simultaneous clients. The rover
 exits successfully when it reaches the requested valid frame count within
-its time budget. Codec responsibilities live under `include/lab/`. The
+its time budget. Codec responsibilities live under `include/lab/`. At the tunnel boundary,
+`gtp_tunnel.cpp` attaches real Linux TUN interfaces through a device factory.
+`tunnel/reactor.cpp` consumes a packet-oriented FD, which lets its loopback
+test substitute datagram socket pairs while running the same event loop,
+UDP socket, and reload logic. The
 pure Ethernet and IPv4 dataplanes live under `src/net/` and can be tested
 without privileges or packet sockets. See [networking.md](networking.md)
 for the switch and router command lines and forwarding behavior.
