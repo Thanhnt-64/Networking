@@ -1,0 +1,4 @@
+/build/
+*.pcap
+*.pcapng
+__pycache__/
