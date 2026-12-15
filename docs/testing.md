@@ -10,7 +10,7 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-Unit test và hai bài loopback không cần root hoặc interface thật. Có thể chạy riêng test L2/L3 với compiler C++20 khi chưa có CMake.
+Unit test và các bài loopback chạy được bằng user thường. Bài SFTP dùng `openssh-client` và `openssl`. Có thể chạy riêng test L2/L3 với compiler C++20 khi chưa có CMake.
 
 ```bash
 mkdir -p build
@@ -28,11 +28,12 @@ g++ -std=c++20 -Wall -Wextra -Wpedantic -Iinclude -Isrc \
 | Radix trie | So với linear scan trên 8.192 địa chỉ thử, gồm luật ưu tiên khi prefix bằng nhau. |
 | GTP-U reactor loopback | Hai datagram socket pair thay TUN. UDP thật trên loopback. Kiểm tra encapsulation, demux, cấu hình trùng bị từ chối, reload hợp lệ chỉ đổi một phiên và counters sau SIGUSR1. Test đối chiếu log gửi, nhận và loại gói theo TEID. |
 | RTCM loopback | Hai TCP client nhận đồng thời, giới hạn tám client, shutdown có join. |
+| SSH/SFTP loopback | Xác thực hai đầu bằng khóa Ed25519, `ls/get/put` với client OpenSSH, so file nhiều MiB để kiểm tra chia gói và window, từ chối host key/user key sai, yêu cầu shell, symlink và traversal, dọn upload dở dang. |
 | IPv4 và ICMP | Thay MAC, giữ địa chỉ IP, giảm TTL và cập nhật checksum. Loại frame thiếu hoặc sai checksum. Khi TTL hết, phát ICMP Time Exceeded với trích dẫn gói nguồn đúng định dạng. Test kiểm tra log sai VLAN, route lookup và ARP flush. |
 
 ## Chạy kiểm thử tích hợp
 
-Chuẩn bị Ubuntu có quyền tạo network namespace, veth và TUN, có `/dev/net/tun` và các lệnh `ip`, `ping`, `curl`, `tcpdump`, `timeout`. Chế độ C++ cần thêm `ethtool`. Build ở user thường, rồi chạy test bằng quyền root.
+Chuẩn bị Ubuntu có quyền tạo network namespace, veth và TUN, có `/dev/net/tun` và các lệnh `ip`, `ping`, `curl`, `tcpdump`, `timeout`, `openssl`, `ssh-keygen` và `sftp`. Chế độ C++ cần thêm `ethtool`. Build ở user thường, rồi chạy test bằng quyền root.
 
 ```bash
 sudo ./tests/integration.sh build both
@@ -46,6 +47,7 @@ sudo ./tests/integration.sh build both
 | Sai TEID (F6) | Hai IP N3 vẫn ping được. HTTP từ rover hết thời gian chờ và log gNB có số gói `unknown_teid` lớn hơn 0. Sau khi bỏ lỗi, HTTP lại phản hồi đúng. |
 | Sai VLAN (F7) | N3 ping và HTTP cùng thất bại. Sau khi phục hồi VLAN, cả hai hoạt động trở lại. |
 | Hai phiên và reload (F8–F9) | HTTP chạy từ cả hai UE. Đổi RX TEID của rover 1, kiểm tra rover 2 vẫn chạy và PID gNB giữ nguyên. Khôi phục TEID rồi chạy lại HTTP từ rover 1. |
+| SFTP qua GTP-U (F11) | Rover tải `demo.rtcm3` qua TCP/2222, đối chiếu từng byte với export trong cả `linux` và `cpp`. Trong profile `dual`, rover 2 vẫn tải được file sau khi đổi RX TEID của rover 1. |
 
 Khi cần xem từng lớp, bắt gói ở TUN để đọc IPv4/TCP bên trong, rồi bắt ở interface trunk để xem Ethernet/802.1Q, IPv4 ngoài, UDP và GTP-U. Dùng địa chỉ hai đầu N3, TEID và địa chỉ IP trong để liên hệ các điểm capture. Khác biệt giữa lỗi VLAN và TEID là vị trí gói dừng: VLAN làm mất kết nối N3, còn TEID sai khiến gNB loại gói UDP đã đến được đầu nhận.
 
@@ -75,7 +77,7 @@ sudo ./scripts/lab.sh exec access "$PWD/build/rover_client" 10.24.0.2:9000 3 500
 | `gnb.log`, `upf.log` | `gtp_tx` xác nhận UDP đã được gửi, `gtp_rx` xác nhận inner IP đã ghi vào TUN. Đối chiếu `teid`, inner `src/dst` và `icmp_id/icmp_seq` của ping. `gtp_session_config` cho RX/TX TEID ứng với `generation` đang chạy. |
 | `switch.log` | `switch_forward` ghi cổng vào/ra, VLAN và cờ `out_tagged`. `switch_drop vlan=200 reason=no_egress_for_vlan` cho thấy frame vào VLAN 200 nhưng trunk chỉ có VLAN 100. `switch_port` ánh xạ số cổng sang tên interface. |
 | `router.log` | `router_route` ghi prefix khớp, cổng ra, TTL ngoài trước và sau. `router_arp_pending` là gói đang chờ ARP, `router_forward via=arp_flush` là gói được giải phóng sau reply. `router_arp_timeout` báo số gói hết thời gian chờ và `router_drop` ghi lý do như `ttl_expired` hoặc `no_route`. `router_port` ánh xạ số cổng sang tên interface. |
-| Đầu cuối ứng dụng | `health.log` có trạng thái HTTP, `rtcm.log` ghi thông tin file replay. `rover_client` in từng `rtcm_valid=N` và tổng CRC sai qua `rtcm_stream` khi bật debug. |
+| Đầu cuối ứng dụng | `health.log` có trạng thái HTTP, `rtcm.log` ghi thông tin file replay. `rover_client` in từng `rtcm_valid=N` và tổng CRC sai qua `rtcm_stream` khi bật debug. `sftp.log` ghi các mốc trao đổi khóa, xác thực, mở subsystem và hoàn tất upload. |
 
 Các trace có `ts_us` là thời gian Unix tính theo microsecond trên cùng
 máy. Trường `src/dst` của switch và router là IP ngoài N3. Cùng trường

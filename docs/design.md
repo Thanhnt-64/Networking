@@ -9,7 +9,7 @@ activity diagrams](flows.md), and [operations guide](operations.md).
 access              switch                    router               upf                   server
 rover client                                                                               RTCM TCP/9000
   ↕ tun-rover                                                                                HTTP TCP/8080
-gtp_tunnel ─ n3 ─ access0 | trunk0 ──────── trunk0                          gtp_tunnel                 ↑
+gtp_tunnel ─ n3 ─ access0 | trunk0 ──────── trunk0                          gtp_tunnel       SSH/SFTP TCP/2222
              .2     untagged      802.1Q VLAN 100 │                          ↕ tun-upf                │
                                                vlan100 ─ route ─ n3right ─ n3 | dn ──────────────── eth0
 ```
@@ -37,6 +37,10 @@ The UPF kernel forwards between TUN and the server link. Only the
 reference router has Linux IPv4 addresses on its transport interfaces.
 The TUN MTU is 1464 bytes for an N3 IP MTU of 1500 bytes after accounting
 for outer IPv4 (20), UDP (8) and the basic GTP-U header (8).
+
+The `sftp` client in `access` uses the same inner IPv4 route as the rover
+and reaches `sftp_server` on `10.24.0.2:2222`. SSH handles the secure session
+and carries the SFTP request stream. [SSH/SFTP component design](sftp-spec.md)
 
 ## Packet path
 
@@ -84,6 +88,7 @@ gtp_tunnel --config FILE
 gtp_tunnel --check-config FILE
 rtcm_server LISTEN_IP:PORT FILE INTERVAL_MS
 rover_client SERVER_IP:PORT FRAME_COUNT [TIMEOUT_MS]
+sftp_server LISTEN_IP:PORT EXPORT_DIR HOST_KEY_PEM USER AUTHORIZED_KEY
 ```
 
 Create and configure the TUN interfaces before starting the tunnel processes.

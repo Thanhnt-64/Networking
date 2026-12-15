@@ -60,6 +60,7 @@ stop() {
 teardown() {
     [[ -f $state/owner ]] && [[ $(cat "$state/owner") == "$prefix" ]] || return 0
     local role pid
+    stop server sftp
     stop access gnb
     stop upf upf
     stop server rtcm
@@ -104,6 +105,29 @@ CONFIG
 
 start_gnb() {
     start access gnb "$build/gtp_tunnel" tun-rover 192.0.2.2:2152 198.51.100.2:2152 1001 "$1"
+}
+
+start_sftp() {
+    local files="$state/sftp" staging public_key
+    if [[ ! -e $files ]]; then
+        staging=$(mktemp -d -- "$state/sftp.XXXXXX")
+        if ! (
+            umask 077
+            mkdir -- "$staging/export" &&
+                python3 "$root/scripts/fixture.py" "$staging/export/demo.rtcm3" &&
+                openssl genpkey -algorithm ED25519 -out "$staging/host.pem" &&
+                ssh-keygen -q -t ed25519 -N '' -f "$staging/rover_ed25519" &&
+                public_key=$("$build/sftp_server" --host-public-key "$staging/host.pem") &&
+                printf '[10.24.0.2]:2222 %s\n' "$public_key" > "$staging/known_hosts" &&
+                mv -T -- "$staging" "$files"
+        ); then
+            rm -rf -- "$staging"
+            echo "Failed to prepare SFTP keys and export under $state" >&2
+            return 1
+        fi
+    fi
+    start server sftp "$build/sftp_server" 10.24.0.2:2222 "$files/export" \
+        "$files/host.pem" lab "$files/rover_ed25519.pub"
 }
 
 set_gnb_rx_teid() {
@@ -165,14 +189,17 @@ configure_vlan() {
 }
 
 setup() {
-    local mode=$1 profile=$2 debug=${LAB_DEBUG:-0} role binary
+    local mode=$1 profile=$2 debug=${LAB_DEBUG:-0} role binary dependency
     [[ $mode == linux || $mode == cpp ]] || { echo "Mode must be linux or cpp" >&2; return 2; }
     [[ $profile == single || $profile == dual ]] || { echo "Profile must be single or dual" >&2; return 2; }
     [[ $debug == 0 || $debug == 1 ]] || { echo "LAB_DEBUG must be 0 or 1" >&2; return 2; }
     [[ $EUID == 0 ]] || { echo "Run setup with sudo on an Ubuntu host with network namespace support" >&2; return 1; }
     [[ -c /dev/net/tun ]] || { echo "Missing /dev/net/tun" >&2; return 1; }
-    for binary in gtp_tunnel rtcm_server rover_client; do
+    for binary in gtp_tunnel rtcm_server rover_client sftp_server; do
         [[ -x $build/$binary ]] || { echo "Build $binary first ($build)" >&2; return 1; }
+    done
+    for dependency in openssl ssh-keygen; do
+        command -v "$dependency" >/dev/null || { echo "Install $dependency for SFTP" >&2; return 1; }
     done
     if [[ $mode == cpp ]]; then
         command -v ethtool >/dev/null || { echo "Install ethtool for cpp mode" >&2; return 1; }
@@ -246,6 +273,7 @@ setup() {
     fi
     start server rtcm "$build/rtcm_server" 10.24.0.2:9000 "${LAB_RTCM_FILE:-$state/demo.rtcm3}" 250
     start server health python3 "$root/scripts/health.py"
+    start_sftp
     echo 100 > "$state/vlan"
     echo "$mode" > "$state/mode"
     echo "$profile" > "$state/profile"

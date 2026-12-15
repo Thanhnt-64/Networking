@@ -11,10 +11,12 @@ flowchart LR
     subgraph Access["Namespace access"]
         rover["Rover 1 · 10.23.0.2"]
         rover2["Rover 2 · 10.23.0.3 · dual"]
+        client["OpenSSH sftp client"]
         at["Linux TUN × 1 hoặc 2"]
         gnb["gtp_tunnel · gNB"]
         rover <--> at
         rover2 <--> at
+        client <--> at
         at <--> gnb
     end
 
@@ -35,8 +37,11 @@ flowchart LR
     subgraph Server["Namespace server"]
         health["HTTP probe · TCP 8080"]
         rtcm["RTCM replay · TCP 9000"]
+        sftp["SSH/SFTP · TCP 2222"]
         file["Fixture RTCM"]
+        export["SFTP export"]
         file --> rtcm
+        sftp <--> export
     end
 
     subgraph Management["Ubuntu host"]
@@ -49,6 +54,7 @@ flowchart LR
     rt <-->|"UDP 2152 · GTP-U"| upf
     ip <-->|"IPv4 · TCP"| health
     ip <-->|"IPv4 · TCP"| rtcm
+    ip <-->|"IPv4 · TCP"| sftp
     cfg -.-> gnb
     cfg -.-> upf
 ```
@@ -61,6 +67,7 @@ flowchart LR
 | N3 endpoint | `src/gtp_tunnel.cpp` gắn TUN, còn `src/tunnel/reactor.cpp` điều phối TUN, UDP và tín hiệu. `src/tunnel/session.cpp` đọc cấu hình, định danh phiên và lọc gói. |
 | Ứng dụng GNSS | `src/rtcm_server.cpp` replay bản tin đã qua CRC. `src/rover_client.cpp` đọc TCP và tách bản tin RTCM. |
 | Đích HTTP | `scripts/health.py` cung cấp `GET /health` để kiểm tra chiều đi và về của tunnel. |
+| Truyền file | `src/sftp/main.cpp` mở listener, `Transport` và `SessionChannel` chạy SSHv2, `Sftp` xử lý file trong export. [Class diagram và luồng SSH/SFTP](sftp-spec.md#điểm-đọc-code) |
 
 ## L2 · Ethernet và VLAN
 

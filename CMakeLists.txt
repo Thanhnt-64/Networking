@@ -34,6 +34,11 @@ lab_executable(rtcm_server src/rtcm_server.cpp)
 target_link_libraries(rtcm_server PRIVATE Threads::Threads)
 lab_executable(rover_client src/rover_client.cpp)
 
+find_package(OpenSSL 1.1.1 REQUIRED COMPONENTS Crypto)
+lab_executable(sftp_server src/sftp/main.cpp src/sftp/sftp.cpp src/sftp/ssh_server.cpp
+    src/sftp/ssh_transport.cpp src/sftp/ssh_crypto.cpp)
+target_link_libraries(sftp_server PRIVATE OpenSSL::Crypto)
+
 lab_executable(l2_switch src/switch.cpp)
 target_link_libraries(l2_switch PRIVATE packet_io)
 lab_executable(ipv4_router src/router.cpp)
@@ -62,5 +67,9 @@ if(BUILD_TESTING)
     add_test(NAME reactor_loopback
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/reactor_loopback.py
             $<TARGET_FILE:reactor_test_driver>)
+    add_test(NAME sftp_loopback
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/sftp_loopback.py
+            $<TARGET_FILE:sftp_server>)
     set_tests_properties(replay_loopback reactor_loopback PROPERTIES TIMEOUT 15)
+    set_tests_properties(sftp_loopback PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
 endif()

@@ -8,13 +8,16 @@ implementations.
 The dual profile demonstrates two UE sessions on one N3 socket and a live
 TEID update that interrupts only the selected session. The C++ dataplane
 includes a learning VLAN switch, an IPv4 forwarder with a radix route table,
-an epoll-based GTP-U endpoint, and concurrent RTCM replay.
+an epoll-based GTP-U endpoint, concurrent RTCM replay, and SFTP file transfer
+over an SSHv2 server implemented in the lab.
 
 ## Build
 
 On Ubuntu, install `build-essential`, `cmake`, `iproute2`, `iputils-ping`,
-`ethtool`, `python3`, `curl` and `tcpdump`. Run the lab on a host or VM
-with network namespaces, `/dev/net/tun` and sudo access.
+`ethtool`, `python3`, `curl`, `tcpdump`, `libssl-dev`, `openssl` and
+`openssh-client`. Run the lab on a host or VM with network namespaces,
+`/dev/net/tun` and sudo access. The CTest suite also runs on unprivileged
+loopback.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
@@ -47,6 +50,14 @@ The default fixture has synthetic RTCM 3 framing and valid CRCs. Set
 `LAB_RTCM_FILE` to an absolute path to replay a local recording instead.
 No real GNSS hardware or internet connection is required at runtime.
 
+## SFTP file transfer
+
+Both modes start `sftp_server` on `10.24.0.2:2222`. Use the OpenSSH `sftp`
+client from the `access` namespace to list the export, retrieve `demo.rtcm3`
+or upload a new file. Lab startup provisions the rover key and pins the
+server key in a dedicated `known_hosts` file. The spec has a copyable transfer
+example. [SSH/SFTP specification and usage](docs/sftp-spec.md)
+
 ## Two-session demo
 
 ```sh
@@ -63,9 +74,9 @@ of rover 1 while rover 2 continues to reach the same HTTP service.
 
 ## Integration test
 
-The test script creates isolated namespaces, checks each transport mode,
-exercises VLAN and TEID faults in the single profile, then checks dual-session
-isolation and live reload.
+The test script creates isolated namespaces, downloads an RTCM file over
+SFTP in each transport mode, exercises VLAN and TEID faults in the single
+profile, then checks dual-session isolation and live reload.
 
 ```sh
 sudo ./tests/integration.sh build both
@@ -79,4 +90,5 @@ sudo ./tests/integration.sh build both
 - [Sequence and activity diagrams](docs/flows.md)
 - [Dual-session configuration and operations](docs/operations.md)
 - [C++ switch and router behavior](docs/networking.md)
+- [SSH and SFTP specification](docs/sftp-spec.md)
 - [Test plan and automation](docs/testing.md)

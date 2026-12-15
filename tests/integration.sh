@@ -16,14 +16,15 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 (( EUID == 0 )) || skip 'Run on a Linux host with sudo and namespace privileges.'
 [[ -c /dev/net/tun ]] || skip '/dev/net/tun is required.'
-for command in ip ping curl tcpdump timeout; do
+for command in ip ping curl tcpdump timeout sftp ssh-keygen openssl cmp; do
     command -v "$command" >/dev/null || skip "$command is required."
 done
 if [[ "$mode" != linux ]]; then
     command -v ethtool >/dev/null || skip "ethtool is required for the C++ topology."
 fi
 build=$(realpath -- "$build")
-[[ -x "$build/gtp_tunnel" && -x "$build/rover_client" ]] || fail "Build the project in $build first."
+[[ -x "$build/gtp_tunnel" && -x "$build/rover_client" && -x "$build/sftp_server" ]] ||
+    fail "Build the project in $build first."
 
 artifacts=$(mktemp -d "${TMPDIR:-/tmp}/gnss-integration.XXXXXXXX")
 capture_pid=
@@ -69,6 +70,17 @@ expect_health() {
     fail "HTTP /health did not recover or did not return the expected body"
 }
 
+expect_sftp() {
+    local download="$artifacts/$(basename "$LAB_STATE")-sftp.rtcm3"
+    printf 'get demo.rtcm3 "%s"\n' "$download" |
+        timeout 12 "$lab" exec access sftp -q -F /dev/null -b - -P 2222 \
+            -i "$LAB_STATE/sftp/rover_ed25519" -oIdentitiesOnly=yes -oIdentityAgent=none \
+            -oStrictHostKeyChecking=yes -oGlobalKnownHostsFile=/dev/null \
+            -o "UserKnownHostsFile=\"$LAB_STATE/sftp/known_hosts\"" -oConnectTimeout=3 \
+            "$@" lab@10.24.0.2 || fail "SFTP did not download demo.rtcm3 through GTP-U"
+    cmp -- "$LAB_STATE/sftp/export/demo.rtcm3" "$download" || fail "SFTP download differs from export"
+}
+
 expect_no_health() {
     local result=0
     request_health >/dev/null 2>&1 || result=$?
@@ -97,6 +109,7 @@ run_mode() {
     "$lab" exec access ping -n -c 1 -W 2 -I 10.23.0.2 10.24.0.2 >/dev/null ||
         fail "server did not answer ping through GTP-U"
     expect_health
+    expect_sftp
 
     timeout 12 "$lab" exec router tcpdump -nn -e -l -c 1 -i trunk0 \
         'vlan 100 and udp dst port 2152' \
@@ -135,7 +148,7 @@ run_mode() {
     expect_health
     "$lab" down
     active=0
-    echo "PASS: $selection topology, RTCM stream, VLAN/TEID failures and recovery"
+    echo "PASS: $selection topology, RTCM stream, SFTP download, VLAN/TEID failures and recovery"
 }
 
 run_dual() {
@@ -154,6 +167,7 @@ run_dual() {
     expect_no_health TEID
     [[ $(request_health --interface 10.23.0.3) == '{"status":"ok"}' ]] ||
         fail "TEID update interrupted the second session"
+    expect_sftp -oBindAddress=10.23.0.3
     [[ $(cat "$LAB_STATE/gnb.pid") == "$gnb_pid" ]] ||
         fail "dual profile restarted gNB instead of applying live reload"
     grep -q '^gtp_tunnel_reloaded generation=2$' "$LAB_STATE/gnb.log" ||
