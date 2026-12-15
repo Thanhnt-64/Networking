@@ -37,7 +37,7 @@ struct SwitchPort {
 
 class Switch {
 public:
-    explicit Switch(std::vector<SwitchPort> ports);
+    explicit Switch(std::vector<SwitchPort> ports, bool debug = false);
     std::vector<Transmission> ingest(std::size_t ingress, Frame frame, Clock::time_point now);
 
 private:
@@ -46,6 +46,7 @@ private:
         Clock::time_point seen;
     };
     std::vector<SwitchPort> ports_;
+    bool debug_;
     std::map<std::pair<std::uint16_t, Mac>, Entry> mac_table_;
 };
 
@@ -66,7 +67,8 @@ struct Route {
 
 class Router {
 public:
-    explicit Router(std::vector<RouterPort> ports, std::vector<Route> static_routes = {});
+    explicit Router(std::vector<RouterPort> ports, std::vector<Route> static_routes = {},
+                    bool debug = false);
     std::vector<Transmission> ingest(std::size_t ingress, Frame frame, Clock::time_point now);
     std::vector<Transmission> tick(Clock::time_point now);
 
@@ -95,6 +97,7 @@ private:
     const Route* route_to(std::uint32_t address) const;
 
     std::vector<RouterPort> ports_;
+    bool debug_;
     Ipv4PrefixTable<Route> routes_;
     std::map<Key, Neighbor> neighbors_;
     std::map<Key, Pending> pending_;

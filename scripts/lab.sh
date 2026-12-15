@@ -19,10 +19,18 @@ pair() {
     link "$3" set "$4" up
 }
 
+debug_flag() {
+    if [[ -f $state/debug ]]; then
+        cat -- "$state/debug"
+    else
+        printf '%s\n' "${LAB_DEBUG:-0}"
+    fi
+}
+
 start() {
     local role=$1 name=$2
     shift 2
-    (trap - ERR; exec ip netns exec "$prefix-$role" "$@") >> "$state/$name.log" 2>&1 &
+    (trap - ERR; exec ip netns exec "$prefix-$role" env LAB_DEBUG="$(debug_flag)" "$@") >> "$state/$name.log" 2>&1 &
     local pid=$!
     echo "$pid" > "$state/$name.pid"
     sleep 0.15
@@ -64,7 +72,7 @@ teardown() {
         done < <(ip netns pids "$prefix-$role" 2>/dev/null || true)
         ip netns del "$prefix-$role" 2>/dev/null || true
     done
-    rm -f -- "$state"/owner "$state"/mode "$state"/vlan "$state"/profile "$state"/*.pid
+    rm -f -- "$state"/owner "$state"/mode "$state"/vlan "$state"/profile "$state"/debug "$state"/*.pid
 }
 
 write_gnb_config() {
@@ -157,9 +165,10 @@ configure_vlan() {
 }
 
 setup() {
-    local mode=$1 profile=$2 role binary
+    local mode=$1 profile=$2 debug=${LAB_DEBUG:-0} role binary
     [[ $mode == linux || $mode == cpp ]] || { echo "Mode must be linux or cpp" >&2; return 2; }
     [[ $profile == single || $profile == dual ]] || { echo "Profile must be single or dual" >&2; return 2; }
+    [[ $debug == 0 || $debug == 1 ]] || { echo "LAB_DEBUG must be 0 or 1" >&2; return 2; }
     [[ $EUID == 0 ]] || { echo "Run setup with sudo on an Ubuntu host with network namespace support" >&2; return 1; }
     [[ -c /dev/net/tun ]] || { echo "Missing /dev/net/tun" >&2; return 1; }
     for binary in gtp_tunnel rtcm_server rover_client; do
@@ -179,6 +188,7 @@ setup() {
     done
     echo "$prefix" > "$state/owner"
     trap teardown ERR
+    printf '%s\n' "$debug" > "$state/debug"
     for role in "${roles[@]}"; do
         ip netns add "$prefix-$role"
         link "$role" set lo up
@@ -261,7 +271,9 @@ case "$1" in
     exec)
         [[ $# -ge 3 ]] || usage
         case "$2" in
-            access|switch|router|upf|server) ip netns exec "$prefix-$2" "${@:3}" ;;
+            access|switch|router|upf|server)
+                ip netns exec "$prefix-$2" env LAB_DEBUG="$(debug_flag)" "${@:3}"
+                ;;
             *) usage ;;
         esac
         ;;

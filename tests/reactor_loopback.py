@@ -1,6 +1,7 @@
 """Run the production epoll reactor with loopback UDP and socketpair TUN adapters."""
 
 import contextlib
+import os
 import pathlib
 import signal
 import socket
@@ -72,11 +73,13 @@ def test_reactor(binary):
             [binary, config, *(str(fd) for fd in descriptors)],
             stderr=output,
             pass_fds=descriptors,
+            env={**os.environ, "LAB_DEBUG": "1"},
         ) as reactor:
             try:
                 wait_log(reactor, logs, "gtp_tunnel_ready sessions=2 generation=1")
                 first.send(packet(2, True))
                 assert peer.recvfrom(4096) == (gpdu(1001, packet(2, True)), bind)
+                wait_log(reactor, logs, "dir=tx tun=tun-rover teid=1001")
                 second.send(packet(3, True))
                 assert peer.recvfrom(4096) == (gpdu(2001, packet(3, True)), bind)
 
@@ -93,6 +96,11 @@ def test_reactor(binary):
                 peer.sendto(gpdu(2002, packet(3, False)), bind)
                 assert second.recv(4096) == packet(3, False)
                 wait_log(reactor, logs, "unknown_teid=1")
+                wait_log(reactor, logs, "tun=tun-rover rx_teid=1999 tx_teid=1001")
+                wait_log(reactor, logs, "dir=rx tun=tun-rover2 teid=2002")
+                wait_log(reactor, logs, "reason=unknown_teid")
+                assert any(line.startswith("gtp_drop ") and "teid=1002 " in line
+                           and "reason=unknown_teid" in line for line in logs.read_text().splitlines())
                 first.setblocking(False)
                 try:
                     assert not first.recv(4096), "stale TEID delivered to rover 1"

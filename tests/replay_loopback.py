@@ -1,6 +1,7 @@
 """Exercise concurrent RTCM streams and the connection cap over TCP loopback."""
 
 import contextlib
+import os
 import pathlib
 import socket
 import subprocess
@@ -57,8 +58,11 @@ def run(server_binary, client_binary, generator):
                         check=True,
                         capture_output=True,
                         text=True,
+                        env={**os.environ, "LAB_DEBUG": "1"},
                     )
                     assert "rtcm_valid=3" in result.stdout
+                    assert "rover_connected" in result.stderr
+                    assert "valid=3 target=3 bad_crc=0" in result.stderr
                     for _ in range(7):
                         # The short-lived client may hold its worker until its
                         # next send detects the peer closed. Retry rejected sockets.

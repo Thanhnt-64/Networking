@@ -1,4 +1,5 @@
 #include "lab/signal_fd.hpp"
+#include "lab/trace.hpp"
 #include "reactor.hpp"
 
 #include <array>
@@ -11,6 +12,8 @@ using lab::Fd;
 using lab::gtpu::DecodeError;
 using lab::tunnel::Config;
 using lab::tunnel::Endpoint;
+using lab::tunnel::Received;
+namespace trace = lab::trace;
 constexpr std::uint32_t udp_event = 0;
 constexpr std::uint32_t signal_event = 1;
 constexpr std::uint32_t first_tun_event = 2;
@@ -21,6 +24,19 @@ sockaddr_in socket_address(Endpoint endpoint) {
     address.sin_addr.s_addr = htonl(endpoint.address);
     address.sin_port = htons(endpoint.port);
     return address;
+}
+
+std::string_view drop_reason(DecodeError error) {
+    switch (error) {
+    case DecodeError::malformed: return "malformed_gtpu";
+    case DecodeError::unsupported: return "unsupported_gtpu";
+    case DecodeError::unknown_teid: return "unknown_teid";
+    case DecodeError::bad_ipv4: return "bad_inner_ipv4";
+    case DecodeError::unexpected_peer: return "unexpected_peer";
+    case DecodeError::unexpected_ue: return "unexpected_ue";
+    case DecodeError::none: return "ok";
+    }
+    return "invalid";
 }
 
 Fd bind_udp(Endpoint endpoint) {
@@ -59,6 +75,7 @@ public:
     void run() {
         std::cerr << "gtp_tunnel_ready sessions=" << tuns_.size() << " generation=" << generation_
                   << '\n';
+        print_config();
         std::array<epoll_event, 32> events{};
         while (running_) {
             const auto ready = epoll_wait(epoll_.get(), events.data(),
@@ -128,36 +145,73 @@ private:
             }
             std::swap(config_, candidate);
             std::cerr << "gtp_tunnel_reloaded generation=" << ++generation_ << '\n';
+            print_config();
         } catch (const std::exception& error) {
             std::cerr << "gtp_tunnel_reload_rejected generation=" << generation_
                       << " reason=" << error.what() << '\n';
         }
     }
 
+    void print_config() const {
+        if (!debug_) {
+            return;
+        }
+        for (const auto& session : config_.sessions.entries()) {
+            trace::log("gtp_session_config", " generation=", generation_, " tun=", session.device,
+                       " rx_teid=", session.rx_teid, " tx_teid=", session.tx_teid,
+                       " peer=", trace::Address{session.peer.address}, ':', session.peer.port);
+        }
+    }
+
+    void log_packet(std::string_view event, std::string_view direction, std::size_t index,
+                    Endpoint peer, std::uint32_t teid, std::span<const std::uint8_t> packet,
+                    std::string_view reason = "ok", int error_number = 0) const {
+        if (!debug_) {
+            return;
+        }
+        const auto device = index == Received::no_session ? std::string_view{"-"} :
+            std::string_view{config_.sessions.entries()[index].device};
+        trace::log(event, " generation=", generation_, " dir=", direction, " tun=", device,
+                   " teid=", teid, " peer=", trace::Address{peer.address}, ':', peer.port,
+                   " reason=", reason, " errno=", error_number,
+                   " inner_bytes=", packet.size(), trace::IPv4{packet});
+    }
+
     bool send_datagram(std::size_t index) {
+        const auto& session = config_.sessions.entries()[index];
         const auto size = read(tuns_[index].get(), inner_.data(), inner_.size());
         if (size <= 0) {
             if (size == 0 || (errno != EAGAIN && errno != EINTR)) {
+                const int error_number = size < 0 ? errno : 0;
                 ++io_errors_;
+                log_packet("gtp_drop", "tx", index, session.peer, session.tx_teid, {},
+                           size == 0 ? "tun_eof" : "tun_read", error_number);
             }
             return false;
         }
         const auto packet = std::span{inner_}.first(static_cast<std::size_t>(size));
-        const auto& session = config_.sessions.entries()[index];
         const auto encoded = lab::gtpu::encode_into(session.tx_teid, packet, outer_);
         if (encoded == 0) {
             ++invalid_;
+            log_packet("gtp_drop", "tx", index, session.peer, session.tx_teid, packet,
+                       "invalid_inner_or_oversize");
         } else if (!session.accepts_inner(packet, true)) {
             ++session_stats_[index].unexpected_ue;
+            log_packet("gtp_drop", "tx", index, session.peer, session.tx_teid, packet,
+                       "unexpected_ue");
         } else {
             const auto peer = socket_address(session.peer);
-            if (sendto(udp_.get(), outer_.data(), encoded, 0,
-                       reinterpret_cast<const sockaddr*>(&peer), sizeof(peer)) ==
-                static_cast<ssize_t>(encoded)) {
+            const auto sent = sendto(udp_.get(), outer_.data(), encoded, 0,
+                                     reinterpret_cast<const sockaddr*>(&peer), sizeof(peer));
+            if (sent == static_cast<ssize_t>(encoded)) {
                 ++session_stats_[index].tx;
                 session_stats_[index].tx_bytes += packet.size();
+                log_packet("gtp_tx", "tx", index, session.peer, session.tx_teid, packet);
             } else {
+                const int error_number = sent < 0 ? errno : 0;
                 ++io_errors_;
+                log_packet("gtp_drop", "tx", index, session.peer, session.tx_teid, packet,
+                           "udp_send", error_number);
             }
         }
         return true;
@@ -170,26 +224,42 @@ private:
                                    reinterpret_cast<sockaddr*>(&source), &address_len);
         if (size < 0) {
             if (errno != EAGAIN && errno != EINTR) {
+                const int error_number = errno;
                 ++io_errors_;
+                log_packet("gtp_drop", "rx", Received::no_session, {}, 0, {},
+                           "udp_receive", error_number);
             }
             return false;
         }
-        const auto received = config_.sessions.receive(
-            {ntohl(source.sin_addr.s_addr), ntohs(source.sin_port)},
-            std::span{outer_}.first(static_cast<std::size_t>(size)));
+        const Endpoint peer{ntohl(source.sin_addr.s_addr), ntohs(source.sin_port)};
+        const auto datagram = std::span{outer_}.first(static_cast<std::size_t>(size));
+        const auto received = config_.sessions.receive(peer, datagram);
+        if (received.error != DecodeError::none && debug_) {
+            const auto inner = datagram.size() >= lab::gtpu::header_size ?
+                datagram.subspan(lab::gtpu::header_size) : std::span<std::uint8_t>{};
+            log_packet("gtp_drop", "rx", received.index, peer, received.teid,
+                       inner, drop_reason(received.error));
+        }
         switch (received.error) {
-        case DecodeError::none:
-            if (write(tuns_[received.index].get(), received.packet.data(), received.packet.size()) ==
-                static_cast<ssize_t>(received.packet.size())) {
+        case DecodeError::none: {
+            const auto written = write(tuns_[received.index].get(), received.packet.data(),
+                                       received.packet.size());
+            if (written == static_cast<ssize_t>(received.packet.size())) {
                 ++session_stats_[received.index].rx;
                 session_stats_[received.index].rx_bytes += received.packet.size();
+                log_packet("gtp_rx", "rx", received.index, peer, received.teid, received.packet);
             } else {
+                const int error_number = written < 0 ? errno : 0;
                 ++io_errors_;
+                log_packet("gtp_drop", "rx", received.index, peer, received.teid,
+                           received.packet, "tun_write", error_number);
             }
             break;
+        }
         case DecodeError::unknown_teid:
             if (++unknown_teid_ == 1) {
-                std::cerr << "unknown_teid=1\n";
+                trace::log("unknown_teid=1", " generation=", generation_,
+                           " teid=", received.teid, " peer=", trace::Address{peer.address}, ':', peer.port);
             }
             break;
         case DecodeError::unexpected_peer: ++session_stats_[received.index].unexpected_peer; break;
@@ -227,6 +297,7 @@ private:
     std::vector<SessionCounters> session_stats_;
     std::array<std::uint8_t, 65535> inner_;
     std::array<std::uint8_t, lab::gtpu::max_udp_payload> outer_;
+    const bool debug_ = trace::enabled();
     bool running_ = true;
     std::uint64_t generation_ = 1;
     std::uint64_t unknown_teid_ = 0;

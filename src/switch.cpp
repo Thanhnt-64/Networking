@@ -1,3 +1,4 @@
+#include "lab/trace.hpp"
 #include "net/packet_io.hpp"
 
 #include <iostream>
@@ -28,9 +29,13 @@ int main(int argc, char** argv) {
             config.push_back(std::move(port));
             names.emplace_back(fields[0]);
         }
-        Switch bridge(std::move(config));
+        const bool debug = lab::trace::enabled();
+        Switch bridge(std::move(config), debug);
         std::vector<PacketPort> ports;
         for (const auto& name : names) {
+            if (debug) {
+                lab::trace::log("switch_port", " port=", ports.size(), " iface=", name);
+            }
             ports.emplace_back(name);
         }
         std::cerr << "l2_switch ready ports=" << ports.size() << '\n';

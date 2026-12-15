@@ -37,6 +37,7 @@ struct Received {
     static constexpr auto no_session = std::numeric_limits<std::size_t>::max();
     std::size_t index = no_session;
     std::span<const std::uint8_t> packet{};
+    std::uint32_t teid = 0;
 };
 
 class SessionTable {

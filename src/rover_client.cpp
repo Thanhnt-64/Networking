@@ -1,5 +1,6 @@
 #include "lab/linux_io.hpp"
 #include "lab/rtcm.hpp"
+#include "lab/trace.hpp"
 
 #include <array>
 #include <chrono>
@@ -81,6 +82,10 @@ void receive_rtcm(int socket, std::uint32_t target, Clock::time_point deadline,
         }
         report(parser.feed(std::span{buffer}.first(static_cast<std::size_t>(size))));
     }
+    if (lab::trace::enabled()) {
+        lab::trace::log("rtcm_stream", " valid=", received, " target=", target,
+                        " bad_crc=", parser.bad_crc());
+    }
     if (received != target) {
         throw std::runtime_error("RTCM stream ended or timed out after " +
                                  std::to_string(received) + " valid frames");
@@ -102,6 +107,9 @@ int main(int argc, char** argv) try {
     const lab::Fd socket_fd{socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0),
                            "TCP socket"};
     connect_before(socket_fd.get(), endpoint, deadline);
+    if (lab::trace::enabled()) {
+        lab::trace::log("rover_connected", " peer=", argv[1]);
+    }
     receive_rtcm(socket_fd.get(), target, deadline, started);
     return 0;
 } catch (const std::exception& error) {

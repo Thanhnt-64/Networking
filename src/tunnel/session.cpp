@@ -77,21 +77,21 @@ SessionTable::SessionTable(std::vector<Session> sessions) : entries_(std::move(s
 Received SessionTable::receive(Endpoint peer, std::span<const std::uint8_t> datagram) const {
     const auto decoded = gtpu::parse(datagram);
     if (decoded.error != gtpu::DecodeError::none) {
-        return {decoded.error};
+        return {decoded.error, Received::no_session, {}, decoded.teid};
     }
     const auto found = receive_index_.find(decoded.teid);
     if (found == receive_index_.end()) {
-        return {gtpu::DecodeError::unknown_teid};
+        return {gtpu::DecodeError::unknown_teid, Received::no_session, {}, decoded.teid};
     }
     const auto index = found->second;
     const auto& session = entries_[index];
     if (peer != session.peer) {
-        return {gtpu::DecodeError::unexpected_peer, index};
+        return {gtpu::DecodeError::unexpected_peer, index, {}, decoded.teid};
     }
     if (!session.accepts_inner(decoded.packet, false)) {
-        return {gtpu::DecodeError::unexpected_ue, index};
+        return {gtpu::DecodeError::unexpected_ue, index, {}, decoded.teid};
     }
-    return {gtpu::DecodeError::none, index, decoded.packet};
+    return {gtpu::DecodeError::none, index, decoded.packet, decoded.teid};
 }
 
 Endpoint parse_endpoint(std::string_view text) {

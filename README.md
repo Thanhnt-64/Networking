@@ -55,6 +55,9 @@ sudo scripts/lab.sh exec access curl --noproxy '*' --interface 10.23.0.3 http://
 sudo scripts/lab.sh down
 ```
 
+Set `LAB_DEBUG=1` with `sudo env` when starting the lab to trace per-packet
+forwarding decisions and tunnel drops. See the [debug walkthrough](docs/testing.md#lần-theo-một-gói-ở-chế-độ-debug).
+
 The [operations guide](docs/operations.md) walks through changing the TEID
 of rover 1 while rover 2 continues to reach the same HTTP service.
 

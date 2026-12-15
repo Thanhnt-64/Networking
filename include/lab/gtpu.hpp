@@ -89,7 +89,7 @@ inline Decoded parse(std::span<const std::uint8_t> datagram) {
     }
     auto packet = datagram.subspan(header_size);
     if (!valid_ipv4(packet)) {
-        return {DecodeError::bad_ipv4, {}};
+        return {DecodeError::bad_ipv4, {}, teid};
     }
     return {DecodeError::none, packet, teid};
 }

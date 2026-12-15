@@ -1,4 +1,5 @@
 #include "dataplane.hpp"
+#include "lab/trace.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -149,7 +150,8 @@ Frame insert_vlan_tag(const Frame& frame, std::uint16_t type, std::uint16_t tag)
     return tagged;
 }
 
-Switch::Switch(std::vector<SwitchPort> ports) : ports_(std::move(ports)) {
+Switch::Switch(std::vector<SwitchPort> ports, bool debug)
+    : ports_(std::move(ports)), debug_(debug) {
     if (ports_.size() < 2) {
         throw std::invalid_argument("switch requires at least two ports");
     }
@@ -164,7 +166,13 @@ Switch::Switch(std::vector<SwitchPort> ports) : ports_(std::move(ports)) {
 }
 
 std::vector<Transmission> Switch::ingest(std::size_t ingress, Frame frame, Clock::time_point now) {
+    const auto drop = [&](std::string_view reason, std::uint16_t vlan = 0) {
+        if (debug_) {
+            trace::log("switch_drop", " in=", ingress, " vlan=", vlan, " reason=", reason);
+        }
+    };
     if (ingress >= ports_.size() || frame.size() < ethernet_size) {
+        drop("invalid_frame");
         return {};
     }
 
@@ -175,6 +183,7 @@ std::vector<Transmission> Switch::ingest(std::size_t ingress, Frame frame, Clock
     if (!is_unicast_mac(source) ||
         (std::equal(destination.begin(), destination.begin() + 5, reserved_prefix.begin()) &&
          destination.back() <= 0x0f)) {
+        drop("filtered_mac");
         return {};
     }
 
@@ -183,14 +192,17 @@ std::vector<Transmission> Switch::ingest(std::size_t ingress, Frame frame, Clock
     std::uint16_t tag = input.vlans.front();
     if (input.trunk) {
         if (type != vlan_type || frame.size() < ethernet_size + 4 || is_vlan_tag(read16(frame, 16))) {
+            drop("trunk_requires_single_tag");
             return {};
         }
         tag = read16(frame, 14);
     } else if (is_vlan_tag(type)) {
+        drop("tagged_on_access");
         return {};
     }
     const auto vlan = static_cast<std::uint16_t>(tag & 0x0fff);
     if (!has_vlan(input, vlan)) {
+        drop("vlan_not_allowed", vlan);
         return {};
     }
 
@@ -219,11 +231,27 @@ std::vector<Transmission> Switch::ingest(std::size_t ingress, Frame frame, Clock
         }
         output.push_back({index, std::move(forwarded)});
     }
+    if (debug_) {
+        if (output.empty()) {
+            const bool same_port = learned != mac_table_.end() && learned->second.port == ingress;
+            drop(same_port ? "destination_on_ingress" : "no_egress_for_vlan", vlan);
+        }
+        const auto payload = std::span<const std::uint8_t>(frame).subspan(
+            ethernet_size + (input.trunk ? 4 : 0));
+        const auto protocol = input.trunk ? read16(frame, 16) : type;
+        for (const auto& item : output) {
+            trace::log("switch_forward", " in=", ingress, " out=", item.port,
+                       " vlan=", vlan, " out_tagged=", ports_[item.port].trunk,
+                       " mode=", learned == mac_table_.end() ? "flood" : "unicast",
+                       " ethertype=", protocol,
+                       trace::IPv4{protocol == ipv4_type ? payload : std::span<const std::uint8_t>{}});
+        }
+    }
     return output;
 }
 
-Router::Router(std::vector<RouterPort> ports, std::vector<Route> static_routes)
-    : ports_(std::move(ports)) {
+Router::Router(std::vector<RouterPort> ports, std::vector<Route> static_routes, bool debug)
+    : ports_(std::move(ports)), debug_(debug) {
     if (ports_.size() < 2) {
         throw std::invalid_argument("router requires at least two ports");
     }
@@ -312,9 +340,17 @@ void Router::receive_arp(std::size_t ingress, const Frame& frame, Clock::time_po
     if (opcode == 1) {
         output.push_back({ingress, arp_frame(port, sender_mac, 2, sender_mac, sender)});
     }
+    if (debug_) {
+        trace::log("router_arp_resolved", " port=", ingress, " peer=", trace::Address{sender},
+                   " flushed=", pending == pending_.end() ? 0 : pending->second.packets.size());
+    }
     if (pending != pending_.end()) {
         for (const auto& packet : pending->second.packets) {
             output.push_back({ingress, ethernet_frame(sender_mac, port.mac, ipv4_type, packet)});
+            if (debug_) {
+                trace::log("router_forward", " out=", ingress, " next_hop=", trace::Address{sender},
+                           " via=arp_flush", trace::IPv4{packet});
+            }
         }
         pending_.erase(pending);
     }
@@ -322,13 +358,20 @@ void Router::receive_arp(std::size_t ingress, const Frame& frame, Clock::time_po
 
 void Router::receive_ipv4(std::size_t ingress, Frame packet, Clock::time_point now,
                           std::vector<Transmission>& output) {
+    const auto drop = [&](std::string_view reason) {
+        if (debug_) {
+            trace::log("router_drop", " in=", ingress, " reason=", reason, trace::IPv4{packet});
+        }
+    };
     if (packet.size() < ipv4_min_size || (packet[0] >> 4) != 4) {
+        drop("bad_ipv4");
         return;
     }
     const auto header_size = static_cast<std::size_t>(packet[0] & 0x0f) * 4;
     const auto total_size = read16(packet, 2);
     if (header_size < ipv4_min_size || total_size < header_size || total_size > packet.size() ||
         checksum(std::span(packet).first(header_size)) != 0) {
+        drop("bad_length_or_checksum");
         return;
     }
     packet.resize(total_size);
@@ -339,6 +382,7 @@ void Router::receive_ipv4(std::size_t ingress, Frame packet, Clock::time_point n
             return is_directed_broadcast(destination, port) || is_directed_broadcast(source, port) ||
                    source == port.ip;
         })) {
+        drop("invalid_unicast_address");
         return;
     }
 
@@ -360,23 +404,31 @@ void Router::receive_ipv4(std::size_t ingress, Frame packet, Clock::time_point n
         return;
     }
     if (packet[8] <= 1) {
+        drop("ttl_expired");
         send_icmp_error(ingress, packet, 11, 0, 0, now, output);
         return;
     }
 
     const auto* route = route_to(destination);
     if (!route) {
+        drop("no_route");
         send_icmp_error(ingress, packet, 3, 0, 0, now, output);
         return;
     }
     const auto mtu = ports_[route->port].mtu;
     if (packet.size() > mtu) {
+        drop("egress_mtu");
         if ((read16(packet, 6) & dont_fragment) != 0) {
             send_icmp_error(ingress, packet, 3, 4, static_cast<std::uint16_t>(mtu), now, output);
         }
         return;
     }
 
+    if (debug_) {
+        trace::log("router_route", " in=", ingress, " out=", route->port,
+                   " prefix=", trace::Address{route->network}, '/', route->prefix,
+                   " ttl_out=", unsigned{packet[8]} - 1, trace::IPv4{packet});
+    }
     --packet[8];
     write16(packet, 10, 0);
     write16(packet, 10, checksum(std::span(packet).first(header_size)));
@@ -417,16 +469,31 @@ void Router::resolve_and_send(const Route& route, Frame packet, Clock::time_poin
     if (const auto found = neighbors_.find(key); found != neighbors_.end() && found->second.expires > now) {
         output.push_back({route.port, ethernet_frame(found->second.mac, ports_[route.port].mac,
                                                     ipv4_type, packet)});
+        if (debug_) {
+            trace::log("router_forward", " out=", route.port, " next_hop=", trace::Address{key.second},
+                       " via=arp_cache", trace::IPv4{packet});
+        }
         return;
     }
     constexpr std::size_t max_pending_neighbors = 64;
     constexpr std::size_t max_packets_per_neighbor = 8;
     if (pending_.size() >= max_pending_neighbors && !pending_.contains(key)) {
+        if (debug_) {
+            trace::log("router_drop", " out=", route.port, " reason=arp_neighbor_queue_full",
+                       trace::IPv4{packet});
+        }
         return;
     }
     auto [pending, inserted] = pending_.try_emplace(key, Pending{now, 1, {}});
     if (pending->second.packets.size() < max_packets_per_neighbor) {
+        if (debug_) {
+            trace::log("router_arp_pending", " out=", route.port, " next_hop=", trace::Address{key.second},
+                       " request=", inserted, trace::IPv4{packet});
+        }
         pending->second.packets.push_back(std::move(packet));
+    } else if (debug_) {
+        trace::log("router_drop", " out=", route.port, " reason=arp_packet_queue_full",
+                   trace::IPv4{packet});
     }
     if (inserted) {
         output.push_back({route.port, arp_request(key)});
@@ -447,6 +514,11 @@ std::vector<Transmission> Router::tick(Clock::time_point now) {
             continue;
         }
         if (pending.attempts >= 3) {
+            if (debug_) {
+                trace::log("router_arp_timeout", " out=", it->first.first,
+                           " next_hop=", trace::Address{it->first.second},
+                           " dropped=", pending.packets.size());
+            }
             it = pending_.erase(it);
             continue;
         }

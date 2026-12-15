@@ -12,7 +12,7 @@ function(lab_executable name)
 endfunction()
 
 add_library(dataplane STATIC src/net/dataplane.cpp)
-target_include_directories(dataplane PUBLIC src)
+target_include_directories(dataplane PUBLIC src PRIVATE include)
 target_compile_options(dataplane PRIVATE -Wall -Wextra -Wpedantic)
 
 add_library(packet_io STATIC src/net/packet_io.cpp)

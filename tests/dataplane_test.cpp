@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -131,9 +132,9 @@ void switch_vlan_and_learning() {
           "the switch must never forward a known unicast back to ingress");
 }
 
-Router make_router() {
+Router make_router(bool debug = false) {
     return Router({{kRouterLeft, kLeft, 24}, {kRouterRight, kRight, 24}},
-                  {{0, 0, 0, kSource}, {0xcb007100, 24, 1, kNextHop}});
+                  {{0, 0, 0, kSource}, {0xcb007100, 24, 1, kNextHop}}, debug);
 }
 
 void router_arp_and_forwarding() {
@@ -190,6 +191,35 @@ void router_ttl_expiry() {
           "ICMP checksum must be valid");
 }
 
+void trace_reports_forwarding_and_isolation() {
+    std::ostringstream captured;
+    {
+        struct RestoreCerr {
+            std::streambuf* previous;
+            ~RestoreCerr() { std::cerr.rdbuf(previous); }
+        };
+        const RestoreCerr restore{std::cerr.rdbuf(captured.rdbuf())};
+        const auto packet = ip_packet();
+
+        Switch quiet({{false, {100}}, {true, {100}}});
+        check(quiet.ingest(0, packet, kNow).size() == 1, "default switch still forwards");
+        check(captured.str().empty(), "debug output must be opt-in");
+
+        Switch isolated({{false, {200}}, {true, {100}}}, true);
+        check(isolated.ingest(0, packet, kNow).empty(), "VLAN 200 has no member on trunk");
+        auto router = make_router(true);
+        check(router.ingest(0, packet, kNow).size() == 1, "forwarding starts ARP");
+        check(router.ingest(1, arp_reply(), kNow + 1ms).size() == 1, "ARP flushes packet");
+    }
+    const auto log = captured.str();
+    check(log.find("vlan=200 reason=no_egress_for_vlan") != std::string::npos,
+          "VLAN isolation must include the rejected ingress VLAN");
+    check(log.find("prefix=203.0.113.0/24 ttl_out=63 src=192.0.2.2") != std::string::npos,
+          "route trace must include the match and outbound TTL");
+    check(log.find("next_hop=198.51.100.2 via=arp_flush") != std::string::npos,
+          "forward trace must distinguish the packet released by ARP");
+}
+
 }  // namespace
 
 int main() {
@@ -197,6 +227,7 @@ int main() {
         switch_vlan_and_learning();
         router_arp_and_forwarding();
         router_ttl_expiry();
+        trace_reports_forwarding_and_isolation();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return EXIT_FAILURE;

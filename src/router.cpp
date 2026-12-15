@@ -1,3 +1,4 @@
+#include "lab/trace.hpp"
 #include "net/packet_io.hpp"
 
 #include <iostream>
@@ -13,6 +14,7 @@ int main(int argc, char** argv) {
         return argc >= 2 && std::string_view(argv[1]) == "--help" ? 0 : 2;
     }
     try {
+        const bool debug = lab::trace::enabled();
         std::vector<PacketPort> ports;
         std::vector<RouterPort> config;
         std::map<std::string_view, std::size_t> indexes;
@@ -30,6 +32,10 @@ int main(int argc, char** argv) {
                 throw std::invalid_argument("invalid or duplicate router port: " + std::string(argv[i]));
             }
             const auto [ip, prefix] = cidr(fields[1]);
+            if (debug) {
+                lab::trace::log("router_port", " port=", ports.size(), " iface=", fields[0],
+                                " ip=", lab::trace::Address{ip}, '/', prefix);
+            }
             ports.emplace_back(std::string(fields[0]));
             config.push_back({ports.back().mac(), ip, prefix, ports.back().mtu()});
         }
@@ -43,7 +49,7 @@ int main(int argc, char** argv) {
             const auto hop = fields.size() == 3 ? std::optional{address(fields[2])} : std::nullopt;
             routes.push_back({network, prefix, indexes.at(fields[1]), hop});
         }
-        Router router(std::move(config), std::move(routes));
+        Router router(std::move(config), std::move(routes), debug);
         std::cerr << "ipv4_router ready ports=" << ports.size() << '\n';
         serve(ports, [&](std::size_t port, Frame frame, Clock::time_point now) {
             return router.ingest(port, std::move(frame), now);
